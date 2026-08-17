@@ -294,6 +294,7 @@ final class NotchOverlayManager {
                 Self.overlayBench("notch_visible_drop reason=no_window")
                 return
             }
+            self?.configureOverlayWindow(window)
             window.alphaValue = 1
             Self.overlayBench("notch_window_visible elapsedMs=\(Self.elapsedMs(since: startedAt))")
 
@@ -592,6 +593,10 @@ final class NotchOverlayManager {
             await newNotch.expand()
         }
 
+        if let window = newNotch.windowController?.window {
+            self.configureOverlayWindow(window)
+        }
+
         guard self.commandOutputGeneration == currentGeneration else { return }
         self.commandOutputState = .visible
     }
@@ -724,6 +729,16 @@ final class NotchOverlayManager {
             return screenUnderMouse
         }
         return NSScreen.main ?? NSScreen.screens[0]
+    }
+
+    /// DynamicNotchKit hosts its content in a large borderless panel. A clear
+    /// background is not sufficient when AppKit still considers that panel
+    /// opaque; newer macOS runtimes can then draw the unused panel area as a
+    /// translucent slab behind the compact notch.
+    private func configureOverlayWindow(_ window: NSWindow) {
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
     }
 
     private func supportsCompactPresentation(on screen: NSScreen) -> Bool {

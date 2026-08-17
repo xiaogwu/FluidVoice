@@ -624,11 +624,8 @@ struct WelcomeView: View {
 }
 
 struct OnboardingFlowView: View {
-    @EnvironmentObject var appServices: AppServices
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var asr: ASRService {
-        self.appServices.asr
-    }
+    @ObservedObject var asr: ASRService
 
     @ObservedObject private var settings = SettingsStore.shared
 

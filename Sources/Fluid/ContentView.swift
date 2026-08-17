@@ -602,7 +602,10 @@ struct ContentView: View {
                 self.menuBarManager.configure(asrService: self.appServices.asr)
                 self.refreshDevices()
 
-                if let preferredUID = SettingsStore.shared.preferredInputDeviceUID, !preferredUID.isEmpty {
+                if SettingsStore.shared.microphoneSelectionMode == .manual,
+                   let preferredUID = SettingsStore.shared.preferredInputDeviceUID,
+                   !preferredUID.isEmpty
+                {
                     self.selectedInputUID = preferredUID
                 }
 
@@ -1285,6 +1288,7 @@ struct ContentView: View {
 
     private var onboardingOnlyView: some View {
         OnboardingFlowView(
+            asr: self.asr,
             currentStep: Binding(
                 get: { self.settings.onboardingCurrentStep },
                 set: { self.settings.onboardingCurrentStep = $0 }
@@ -1311,7 +1315,6 @@ struct ContentView: View {
             shortcutRecordingMessage: self.$shortcutRecordingMessage,
             theme: self.theme
         )
-        .environmentObject(self.appServices)
     }
 
     // MARK: - Welcome Guide
@@ -3828,8 +3831,7 @@ extension ContentView {
 
     @MainActor
     private func revealAppInFinder() {
-        let appPath = Bundle.main.bundlePath
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: appPath)])
+        NSWorkspace.shared.activateFileViewerSelecting([self.preferredAppBundleURL])
     }
 
     private func openApplicationsFolder() {
@@ -4168,6 +4170,18 @@ extension ContentView {
     }
 
     private var draggableAccessibilityAppURL: URL {
+        self.preferredAppBundleURL
+    }
+
+    private var preferredAppBundleURL: URL {
+        if Bundle.main.bundleIdentifier == "com.FluidApp.app.debug" {
+            let installedDebugURL = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Applications/FluidVoice Debug.app", isDirectory: true)
+            if FileManager.default.fileExists(atPath: installedDebugURL.path) {
+                return installedDebugURL
+            }
+        }
+
         let runningAppURL = Bundle.main.bundleURL
         if runningAppURL.pathExtension == "app",
            FileManager.default.fileExists(atPath: runningAppURL.path)
@@ -4381,7 +4395,9 @@ private extension ContentView {
         self.isRewriteModeShortcutEnabled = SettingsStore.shared.rewriteModeShortcutEnabled
         self.playgroundUsed = SettingsStore.shared.playgroundUsed
         self.visualizerNoiseThreshold = SettingsStore.shared.visualizerNoiseThreshold
-        self.selectedInputUID = SettingsStore.shared.preferredInputDeviceUID ?? ""
+        if SettingsStore.shared.microphoneSelectionMode == .manual {
+            self.selectedInputUID = SettingsStore.shared.preferredInputDeviceUID ?? ""
+        }
         self.selectedOutputUID = SettingsStore.shared.preferredOutputDeviceUID ?? ""
         self.enableDebugLogs = SettingsStore.shared.enableDebugLogs
         self.hotkeyMode = SettingsStore.shared.hotkeyMode

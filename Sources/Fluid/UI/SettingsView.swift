@@ -2388,6 +2388,9 @@ private struct SettingsPersistentScrollView<Content: View>: NSViewRepresentable 
         scrollView.verticalScroller?.alphaValue = 1
         scrollView.verticalScrollElasticity = .allowed
         scrollView.horizontalScrollElasticity = .none
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
 
         let hostingView = NSHostingView(rootView: self.hostedContent)
         hostingView.translatesAutoresizingMaskIntoConstraints = false
@@ -2411,6 +2414,9 @@ private struct SettingsPersistentScrollView<Content: View>: NSViewRepresentable 
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = false
         scrollView.scrollerStyle = .legacy
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
         if !(scrollView.verticalScroller is SettingsPersistentScroller) {
             scrollView.verticalScroller = SettingsPersistentScroller()
         }
