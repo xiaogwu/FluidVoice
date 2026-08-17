@@ -138,7 +138,7 @@ final class HotkeyShortcutTests: XCTestCase {
     }
 
     @MainActor
-    func testSystemModeBackupRestartsAppOnlyMicrophoneMigration() async throws {
+    func testSystemModeBackupRestoresSystemSelection() async throws {
         let document = await BackupService.shared.makeBackupDocument()
 
         try self.withRestoredDefaults(keys: [
@@ -158,8 +158,8 @@ final class HotkeyShortcutTests: XCTestCase {
             SettingsStore.shared.restore(from: backup.settings)
 
             XCTAssertEqual(SettingsStore.shared.preferredInputDeviceUID, "legacy-system-mic")
-            XCTAssertEqual(SettingsStore.shared.microphoneSelectionMode, .manual)
-            XCTAssertEqual(SettingsStore.shared.appMicSelectionMigrationVersion, 0)
+            XCTAssertEqual(SettingsStore.shared.microphoneSelectionMode, .system)
+            XCTAssertEqual(SettingsStore.shared.appMicSelectionMigrationVersion, 1)
         }
     }
 
@@ -255,6 +255,29 @@ final class HotkeyShortcutTests: XCTestCase {
             isStarting: false
         ))
         XCTAssertTrue(AudioCaptureIdlePolicy.shouldRecoverEngineConfigurationChange(
+            isRunning: false,
+            isStarting: true
+        ))
+    }
+
+    func testSystemDefaultInputRefreshesOnlyWhileIdleAndFollowingSystemSettings() {
+        XCTAssertTrue(AudioCaptureIdlePolicy.shouldRefreshSystemDefaultInput(
+            selectionMode: .system,
+            isRunning: false,
+            isStarting: false
+        ))
+        XCTAssertFalse(AudioCaptureIdlePolicy.shouldRefreshSystemDefaultInput(
+            selectionMode: .manual,
+            isRunning: false,
+            isStarting: false
+        ))
+        XCTAssertFalse(AudioCaptureIdlePolicy.shouldRefreshSystemDefaultInput(
+            selectionMode: .system,
+            isRunning: true,
+            isStarting: false
+        ))
+        XCTAssertFalse(AudioCaptureIdlePolicy.shouldRefreshSystemDefaultInput(
+            selectionMode: .system,
             isRunning: false,
             isStarting: true
         ))
@@ -406,24 +429,34 @@ final class HotkeyShortcutTests: XCTestCase {
         }
     }
 
-    func testMicrophoneSelectionModeIsAlwaysAppOnly() throws {
-        try self.withRestoredDefaults(keys: [self.microphoneSelectionModeKey]) {
-            UserDefaults.standard.set(
-                SettingsStore.MicrophoneSelectionMode.system.rawValue,
-                forKey: self.microphoneSelectionModeKey
-            )
+    func testMicrophoneSelectionModePersistsAndManualSelectionRestoresPinnedMicrophone() throws {
+        try self.withRestoredDefaults(keys: [
+            self.microphoneSelectionModeKey,
+            self.preferredInputDeviceUIDKey,
+        ]) {
+            SettingsStore.shared.recordInputDeviceSelection("studio-mic")
+            SettingsStore.shared.microphoneSelectionMode = .system
+
+            XCTAssertEqual(SettingsStore.shared.microphoneSelectionMode, .system)
+            XCTAssertEqual(SettingsStore.shared.preferredInputDeviceUID, "studio-mic")
+
+            SettingsStore.shared.recordInputDeviceSelection("macbook-mic")
 
             XCTAssertEqual(SettingsStore.shared.microphoneSelectionMode, .manual)
+            XCTAssertEqual(SettingsStore.shared.preferredInputDeviceUID, "macbook-mic")
         }
     }
 
     func testInputSelectionPersistsAppPreference() throws {
         try self.withRestoredDefaults(keys: [
+            self.microphoneSelectionModeKey,
             self.preferredInputDeviceUIDKey,
         ]) {
+            SettingsStore.shared.microphoneSelectionMode = .system
             SettingsStore.shared.recordInputDeviceSelection("studio-mic")
 
             XCTAssertEqual(SettingsStore.shared.preferredInputDeviceUID, "studio-mic")
+            XCTAssertEqual(SettingsStore.shared.microphoneSelectionMode, .manual)
         }
     }
 
@@ -570,9 +603,11 @@ final class HotkeyShortcutTests: XCTestCase {
     @MainActor
     func testCompletedMigrationReconcilesMissingSavedInputAtLaunch() throws {
         try self.withRestoredDefaults(keys: [
+            self.microphoneSelectionModeKey,
             self.preferredInputDeviceUIDKey,
             self.appOnlyMicMigrationVersionKey,
         ]) {
+            SettingsStore.shared.microphoneSelectionMode = .manual
             SettingsStore.shared.preferredInputDeviceUID = "disconnected-usb"
             SettingsStore.shared.appMicSelectionMigrationVersion = 1
             let builtIn = Self.device(
@@ -600,8 +635,10 @@ final class HotkeyShortcutTests: XCTestCase {
     @MainActor
     func testMicrophoneCoordinatorKeepsAvailableUserSelection() throws {
         try self.withRestoredDefaults(keys: [
+            self.microphoneSelectionModeKey,
             self.preferredInputDeviceUIDKey,
         ]) {
+            SettingsStore.shared.microphoneSelectionMode = .manual
             SettingsStore.shared.preferredInputDeviceUID = "studio-mic"
             let studioMic = Self.device(uid: "studio-mic", name: "Studio Mic")
             let devices = FakeAudioDeviceManager(
@@ -627,8 +664,10 @@ final class HotkeyShortcutTests: XCTestCase {
     @MainActor
     func testMicrophoneCoordinatorFallsBackToBuiltInWhenSelectionDisappears() throws {
         try self.withRestoredDefaults(keys: [
+            self.microphoneSelectionModeKey,
             self.preferredInputDeviceUIDKey,
         ]) {
+            SettingsStore.shared.microphoneSelectionMode = .manual
             SettingsStore.shared.preferredInputDeviceUID = "airpods"
             let builtIn = Self.device(
                 uid: "internal",
@@ -667,7 +706,11 @@ final class HotkeyShortcutTests: XCTestCase {
 
     @MainActor
     func testMicrophoneCoordinatorUsesCurrentInputWhenNoBuiltInExists() throws {
-        try self.withRestoredDefaults(keys: [self.preferredInputDeviceUIDKey]) {
+        try self.withRestoredDefaults(keys: [
+            self.microphoneSelectionModeKey,
+            self.preferredInputDeviceUIDKey,
+        ]) {
+            SettingsStore.shared.microphoneSelectionMode = .manual
             SettingsStore.shared.preferredInputDeviceUID = "disconnected"
             let currentInput = Self.device(uid: "usb", name: "USB Mic")
             let devices = FakeAudioDeviceManager(
@@ -688,6 +731,86 @@ final class HotkeyShortcutTests: XCTestCase {
             )
             XCTAssertEqual(settledFallback, currentInput)
             XCTAssertEqual(SettingsStore.shared.preferredInputDeviceUID, "usb")
+        }
+    }
+
+    @MainActor
+    func testSystemModeUsesInjectedDefaultWithoutReplacingPinnedMicrophone() throws {
+        try self.withRestoredDefaults(keys: [
+            self.microphoneSelectionModeKey,
+            self.preferredInputDeviceUIDKey,
+        ]) {
+            let builtIn = Self.device(
+                uid: "internal",
+                name: "MacBook Pro Microphone",
+                transportType: kAudioDeviceTransportTypeBuiltIn
+            )
+            let studio = Self.device(uid: "studio", name: "Studio Display Microphone")
+            let devices = FakeAudioDeviceManager(
+                inputs: [builtIn, studio],
+                defaultInputUID: "studio"
+            )
+            let coordinator = MicrophonePreferenceCoordinator(settings: .shared, devices: devices)
+            SettingsStore.shared.preferredInputDeviceUID = "internal"
+            SettingsStore.shared.microphoneSelectionMode = .system
+
+            let resolved = coordinator.inputDeviceForCapture(
+                availableInputs: devices.inputs,
+                persistFallback: true
+            )
+
+            XCTAssertEqual(resolved, studio)
+            XCTAssertEqual(SettingsStore.shared.preferredInputDeviceUID, "internal")
+            XCTAssertEqual(SettingsStore.shared.microphoneSelectionMode, .system)
+        }
+    }
+
+    @MainActor
+    func testSystemModeFallbackDoesNotPersistWhenDefaultIsUnavailable() throws {
+        try self.withRestoredDefaults(keys: [
+            self.microphoneSelectionModeKey,
+            self.preferredInputDeviceUIDKey,
+        ]) {
+            let builtIn = Self.device(
+                uid: "internal",
+                name: "MacBook Pro Microphone",
+                transportType: kAudioDeviceTransportTypeBuiltIn
+            )
+            let devices = FakeAudioDeviceManager(inputs: [builtIn], defaultInputUID: nil)
+            let coordinator = MicrophonePreferenceCoordinator(settings: .shared, devices: devices)
+            SettingsStore.shared.preferredInputDeviceUID = "disconnected-usb"
+            SettingsStore.shared.microphoneSelectionMode = .system
+
+            let resolved = coordinator.inputDeviceForCapture(
+                availableInputs: devices.inputs,
+                defaultInputUID: "missing-default",
+                persistFallback: true
+            )
+
+            XCTAssertEqual(resolved, builtIn)
+            XCTAssertEqual(SettingsStore.shared.preferredInputDeviceUID, "disconnected-usb")
+            XCTAssertEqual(SettingsStore.shared.microphoneSelectionMode, .system)
+        }
+    }
+
+    @MainActor
+    func testCompletedMigrationDoesNotOverrideSystemMode() throws {
+        try self.withRestoredDefaults(keys: [
+            self.microphoneSelectionModeKey,
+            self.preferredInputDeviceUIDKey,
+            self.appOnlyMicMigrationVersionKey,
+        ]) {
+            let device = Self.device(uid: "internal", name: "MacBook Pro Microphone")
+            let devices = FakeAudioDeviceManager(inputs: [device], defaultInputUID: "internal")
+            let coordinator = MicrophonePreferenceCoordinator(settings: .shared, devices: devices)
+            SettingsStore.shared.preferredInputDeviceUID = "internal"
+            SettingsStore.shared.microphoneSelectionMode = .system
+            SettingsStore.shared.appMicSelectionMigrationVersion = 1
+
+            coordinator.migrateToAppOnlySelectionIfNeeded()
+
+            XCTAssertEqual(SettingsStore.shared.microphoneSelectionMode, .system)
+            XCTAssertEqual(SettingsStore.shared.preferredInputDeviceUID, "internal")
         }
     }
 

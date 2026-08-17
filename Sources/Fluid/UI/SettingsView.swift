@@ -12,6 +12,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
+    private static let followSystemInputSelectionID = "__fluidvoice_follow_system_input__"
+
     private struct ShortcutRowContent {
         let icon: String
         let iconColor: Color
@@ -76,7 +78,11 @@ struct SettingsView: View {
 
     private var inputDeviceSelection: Binding<String> {
         Binding(
-            get: { self.selectedInputUID },
+            get: {
+                self.settings.microphoneSelectionMode == .system
+                    ? Self.followSystemInputSelectionID
+                    : self.selectedInputUID
+            },
             set: { newUID in
                 guard !newUID.isEmpty else { return }
                 guard !self.asr.isRunning else {
@@ -87,10 +93,27 @@ struct SettingsView: View {
                     return
                 }
 
+                if newUID == Self.followSystemInputSelectionID {
+                    self.settings.microphoneSelectionMode = .system
+                    if let systemInput = self.appServices.microphonePreferenceCoordinator
+                        .inputDeviceForCapture(availableInputs: self.inputDevices)
+                    {
+                        self.selectedInputUID = systemInput.uid
+                    }
+                    return
+                }
+
                 self.selectedInputUID = newUID
-                SettingsStore.shared.recordInputDeviceSelection(newUID)
+                self.settings.recordInputDeviceSelection(newUID)
             }
         )
+    }
+
+    private var followSystemInputTitle: String {
+        guard self.cachedDefaultInputName.isEmpty == false else {
+            return "Follow System Settings"
+        }
+        return "Follow System Settings (\(self.cachedDefaultInputName))"
     }
 
     private var isRecordingAnyShortcut: Bool {
@@ -1119,6 +1142,10 @@ struct SettingsView: View {
                                     .foregroundStyle(self.settingsTitleText)
                                 Spacer()
                                 Picker("", selection: self.inputDeviceSelection) {
+                                    Text(self.followSystemInputTitle)
+                                        .tag(Self.followSystemInputSelectionID)
+                                    Divider()
+
                                     // Handle empty state gracefully
                                     if self.inputDevices.isEmpty {
                                         Text("Loading...").tag("")
@@ -2313,9 +2340,9 @@ private extension SettingsView {
             Image(systemName: "info.circle")
                 .foregroundStyle(self.settingsSecondaryText)
                 .font(self.theme.typography.bodyStrong)
-            Text(
-                "FluidVoice uses this microphone independently from the macOS default."
-            )
+            Text(self.settings.microphoneSelectionMode == .system
+                ? "FluidVoice follows the microphone selected in macOS System Settings."
+                : "FluidVoice uses this microphone independently from the macOS default.")
             .font(self.theme.typography.bodySmall)
             .foregroundStyle(self.settingsSecondaryText)
             .fixedSize(horizontal: false, vertical: true)

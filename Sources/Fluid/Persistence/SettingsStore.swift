@@ -190,7 +190,7 @@ final class SettingsStore: ObservableObject {
         var displayName: String {
             switch self {
             case .system:
-                return "Use macOS Default"
+                return "Follow System Settings"
             case .manual:
                 return "Use Preferred Microphone"
             }
@@ -1818,19 +1818,32 @@ final class SettingsStore: ObservableObject {
         set { self.defaults.set(newValue, forKey: Keys.preferredOutputDeviceUID) }
     }
 
-    var microphoneSelectionMode: MicrophoneSelectionMode { .manual }
+    var microphoneSelectionMode: MicrophoneSelectionMode {
+        get {
+            guard let rawValue = self.defaults.string(forKey: Keys.microphoneSelectionMode),
+                  let mode = MicrophoneSelectionMode(rawValue: rawValue)
+            else {
+                return .manual
+            }
+            return mode
+        }
+        set {
+            objectWillChange.send()
+            self.defaults.set(newValue.rawValue, forKey: Keys.microphoneSelectionMode)
+        }
+    }
 
     func enforceAppOnlyMicrophoneSelection() {
-        guard self.defaults.string(forKey: Keys.microphoneSelectionMode) != MicrophoneSelectionMode.manual.rawValue else {
+        guard self.microphoneSelectionMode != .manual else {
             return
         }
-        objectWillChange.send()
-        self.defaults.set(MicrophoneSelectionMode.manual.rawValue, forKey: Keys.microphoneSelectionMode)
+        self.microphoneSelectionMode = .manual
     }
 
     func recordInputDeviceSelection(_ uid: String) {
         guard uid.isEmpty == false else { return }
 
+        self.microphoneSelectionMode = .manual
         self.preferredInputDeviceUID = uid
     }
 
@@ -3143,10 +3156,12 @@ final class SettingsStore: ObservableObject {
         self.textInsertionMode = payload.textInsertionMode
         self.preferredInputDeviceUID = payload.preferredInputDeviceUID
         self.preferredOutputDeviceUID = payload.preferredOutputDeviceUID
+        self.microphoneSelectionMode = payload.microphoneSelectionMode ?? .manual
         if payload.microphoneSelectionMode == .system {
-            self.appMicSelectionMigrationVersion = 0
+            // An explicit system-mode backup is a current user choice, not the
+            // legacy setting that migration version 1 replaced.
+            self.appMicSelectionMigrationVersion = max(self.appMicSelectionMigrationVersion, 1)
         }
-        self.enforceAppOnlyMicrophoneSelection()
         self.visualizerNoiseThreshold = payload.visualizerNoiseThreshold
         self.overlayPosition = payload.overlayPosition
         self.overlayBottomOffset = payload.overlayBottomOffset

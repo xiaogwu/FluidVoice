@@ -909,6 +909,9 @@ final class ASRService: ObservableObject {
     }
 
     private func directCoreAudioDeviceSelection() -> DirectCoreAudioDeviceSelection {
+        if SettingsStore.shared.microphoneSelectionMode == .system {
+            return .systemDefault
+        }
         if let preferredUID = SettingsStore.shared.preferredInputDeviceUID,
            preferredUID.isEmpty == false
         {
@@ -3045,8 +3048,18 @@ final class ASRService: ObservableObject {
     }
 
     private func handleDefaultInputChanged() {
-        // FluidVoice owns only its app-specific input selection. A macOS
-        // default-input change must not move or restart the selected mic.
+        guard AudioCaptureIdlePolicy.shouldRefreshSystemDefaultInput(
+            selectionMode: SettingsStore.shared.microphoneSelectionMode,
+            isRunning: self.isRunning,
+            isStarting: self.isStarting
+        ) else {
+            return
+        }
+
+        self.scheduleAudioRouteRecovery(
+            reason: "system default input changed",
+            requiresIdlePrewarm: true
+        )
     }
 
     private func handleDefaultOutputChanged() {

@@ -38,7 +38,6 @@ final class MicrophonePreferenceCoordinator: ObservableObject {
 
     func migrateToAppOnlySelectionIfNeeded() {
         guard self.needsAppOnlySelectionMigration else {
-            self.settings.enforceAppOnlyMicrophoneSelection()
             return
         }
         let inputs = self.devices.listInputDevices()
@@ -54,7 +53,6 @@ final class MicrophonePreferenceCoordinator: ObservableObject {
         defaultInputUID: String?
     ) {
         guard self.needsAppOnlySelectionMigration else {
-            self.settings.enforceAppOnlyMicrophoneSelection()
             return
         }
         let preferredInput = availableInputs.first { input in
@@ -102,6 +100,20 @@ final class MicrophonePreferenceCoordinator: ObservableObject {
         defaultInputUID: String? = nil,
         persistFallback: Bool = false
     ) -> AudioDevice.Device? {
+        let resolvedDefaultInputUID = defaultInputUID ?? self.devices.defaultInputDevice()?.uid
+
+        if self.settings.microphoneSelectionMode == .system {
+            if let defaultInputUID = resolvedDefaultInputUID,
+               let defaultInput = availableInputs.first(where: { $0.uid == defaultInputUID })
+            {
+                return defaultInput
+            }
+            return self.fallbackInput(
+                from: availableInputs,
+                defaultInputUID: resolvedDefaultInputUID
+            )
+        }
+
         if let preferredUID = self.settings.preferredInputDeviceUID,
            preferredUID.isEmpty == false,
            let preferredDevice = availableInputs.first(where: { $0.uid == preferredUID })
@@ -111,7 +123,7 @@ final class MicrophonePreferenceCoordinator: ObservableObject {
 
         guard let fallback = self.fallbackInput(
             from: availableInputs,
-            defaultInputUID: defaultInputUID
+            defaultInputUID: resolvedDefaultInputUID
         ) else { return nil }
         if persistFallback {
             self.settings.preferredInputDeviceUID = fallback.uid

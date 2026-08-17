@@ -33,4 +33,12 @@ enum AudioCaptureIdlePolicy {
     ) -> Bool {
         isRunning || isStarting
     }
+
+    static func shouldRefreshSystemDefaultInput(
+        selectionMode: SettingsStore.MicrophoneSelectionMode,
+        isRunning: Bool,
+        isStarting: Bool
+    ) -> Bool {
+        selectionMode == .system && isRunning == false && isStarting == false
+    }
 }

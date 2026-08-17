@@ -10,6 +10,8 @@ enum MenuBarNavigationDestination: String {
 
 @MainActor
 final class MenuBarManager: NSObject, ObservableObject, NSMenuDelegate {
+    private static let followSystemMicrophoneMenuID = "__fluidvoice_follow_system_microphone__"
+
     private var statusItem: NSStatusItem?
     private var menu: NSMenu?
     private var isSetup: Bool = false
@@ -621,6 +623,21 @@ final class MenuBarManager: NSObject, ObservableObject, NSMenuDelegate {
                 availableInputs: inputDevices,
                 defaultInputUID: defaultInputUID
             )?.uid
+        let followsSystemSettings = SettingsStore.shared.microphoneSelectionMode == .system
+        let defaultInputName = inputDevices.first { $0.uid == defaultInputUID }?.name
+        let systemTitle = defaultInputName.map { "Follow System Settings (\($0))" }
+            ?? "Follow System Settings"
+        let systemItem = NSMenuItem(
+            title: systemTitle,
+            action: #selector(selectMicrophone(_:)),
+            keyEquivalent: ""
+        )
+        systemItem.target = self
+        systemItem.representedObject = Self.followSystemMicrophoneMenuID
+        systemItem.state = followsSystemSettings ? .on : .off
+        systemItem.isEnabled = !self.isRecording
+        submenu.addItem(systemItem)
+        submenu.addItem(.separator())
 
         for device in inputDevices {
             let isSystemDefault = device.uid == defaultInputUID
@@ -628,7 +645,7 @@ final class MenuBarManager: NSObject, ObservableObject, NSMenuDelegate {
             let item = NSMenuItem(title: title, action: #selector(selectMicrophone(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = device.uid
-            item.state = device.uid == currentUID ? .on : .off
+            item.state = !followsSystemSettings && device.uid == currentUID ? .on : .off
             item.isEnabled = !self.isRecording
             submenu.addItem(item)
         }
@@ -661,7 +678,11 @@ final class MenuBarManager: NSObject, ObservableObject, NSMenuDelegate {
         guard self.isRecording == false else { return }
         guard let uid = sender.representedObject as? String, !uid.isEmpty else { return }
 
-        SettingsStore.shared.recordInputDeviceSelection(uid)
+        if uid == Self.followSystemMicrophoneMenuID {
+            SettingsStore.shared.microphoneSelectionMode = .system
+        } else {
+            SettingsStore.shared.recordInputDeviceSelection(uid)
+        }
 
         self.refreshMicrophoneMenu()
     }
