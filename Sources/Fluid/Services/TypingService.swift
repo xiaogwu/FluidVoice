@@ -170,11 +170,21 @@ final class TypingService {
         return pid
     }
 
-    /// Best-effort: returns the text immediately before the caret in the currently focused
-    /// text field. Used by Continuous Dictation Mode to decide capitalization when chaining
-    /// transcribed segments. Returns "" when the focused field/context is unavailable.
-    static func textBeforeCursorInFocusedField() -> String {
-        TypingService().captureTextBeforeCursorInFocusedField()
+    /// Text on both sides of the caret in the currently focused text field, used by Smart
+    /// Capitalization. `nil` means the field could not be read at all, which is a different
+    /// situation from a field that was read and turned out to be empty.
+    struct FocusedTextContext: Equatable {
+        let before: String
+        let after: String
+
+        static let empty = FocusedTextContext(before: "", after: "")
+    }
+
+    /// Best-effort: returns a bounded slice of the text on each side of the caret in the
+    /// currently focused text field. Returns nil when the focused field cannot be read, so
+    /// callers can tell "unreadable" apart from "read it, and it is empty".
+    static func textAroundCursorInFocusedField() -> FocusedTextContext? {
+        TypingService().captureTextAroundCursorInFocusedField()
     }
 
     @discardableResult
@@ -1024,11 +1034,25 @@ final class TypingService {
     }
 
     private func getSystemFocusedElementAndPID() -> (element: AXUIElement, pid: pid_t)? {
+        // Ask the focused application directly before falling back to the system-wide element.
+        // The system-wide element answers kAXFocusedUIElementAttribute with kAXErrorNoValue
+        // (-25212) for Chromium-based apps such as Slack, VS Code, and other Electron hosts,
+        // while the same query against the application element returns the AXTextArea and its
+        // caret range. Reversing the order is what makes preceding-text capture work there.
+        for pid in self.focusedApplicationPIDCandidates() {
+            if let element = self.focusedElement(ofApplicationWithPID: pid) {
+                return (element: element, pid: pid)
+            }
+        }
+
         let systemWideElement = AXUIElementCreateSystemWide()
         var focusedElementRef: CFTypeRef?
 
         let result = AXUIElementCopyAttributeValue(systemWideElement, kAXFocusedUIElementAttribute as CFString, &focusedElementRef)
-        guard result == .success, let focusedElementRef else { return nil }
+        guard result == .success, let focusedElementRef else {
+            self.log("[TypingService] System-wide focused element unavailable (\(result.rawValue))")
+            return nil
+        }
         guard CFGetTypeID(focusedElementRef) == AXUIElementGetTypeID() else { return nil }
 
         let element = unsafeBitCast(focusedElementRef, to: AXUIElement.self)
@@ -1036,6 +1060,85 @@ final class TypingService {
         AXUIElementGetPid(element, &pid)
         guard pid > 0 else { return nil }
         return (element: element, pid: pid)
+    }
+
+    /// Applications worth asking for their own focused element, most likely first.
+    /// FluidVoice itself is skipped so its overlay never shadows the real target.
+    private func focusedApplicationPIDCandidates() -> [pid_t] {
+        var candidates: [pid_t] = []
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+
+        if let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+           frontmost > 0,
+           frontmost != ownPID
+        {
+            candidates.append(frontmost)
+        }
+
+        if let snapshotPID = Self.loadFocusSnapshot()?.pid,
+           snapshotPID > 0,
+           snapshotPID != ownPID,
+           !candidates.contains(snapshotPID)
+        {
+            candidates.append(snapshotPID)
+        }
+
+        return candidates
+    }
+
+    private func focusedElement(ofApplicationWithPID pid: pid_t) -> AXUIElement? {
+        let appElement = AXUIElementCreateApplication(pid)
+        if let element = self.copyFocusedElement(from: appElement, pid: pid) {
+            return element
+        }
+
+        // Chromium hosts build their accessibility tree lazily and answer kAXErrorNoValue until an
+        // assistive client asks for it. T3 Code needs this; Slack does not. The attribute is set on
+        // the target from outside and lasts only for that process's lifetime, so we retry per pid.
+        guard self.enableManualAccessibility(on: appElement, pid: pid) else { return nil }
+
+        // The tree is built asynchronously. Retry briefly, but do not stall recording start for
+        // long: the flip persists for the target's lifetime, so the next dictation gets the tree.
+        for _ in 0 ..< 2 {
+            usleep(20_000)
+            if let element = self.copyFocusedElement(from: appElement, pid: pid) {
+                return element
+            }
+        }
+        return nil
+    }
+
+    private func copyFocusedElement(from appElement: AXUIElement, pid: pid_t) -> AXUIElement? {
+        var focusedRef: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focusedRef)
+        guard result == .success, let focusedRef else {
+            self.log("[TypingService] App-level focused element unavailable for pid \(pid) (\(result.rawValue))")
+            return nil
+        }
+        guard CFGetTypeID(focusedRef) == AXUIElementGetTypeID() else { return nil }
+        return unsafeBitCast(focusedRef, to: AXUIElement.self)
+    }
+
+    /// Pids already asked to expose their accessibility tree. Setting the attribute repeatedly is
+    /// harmless but pointless, and it makes the target rebuild its tree.
+    private static let manualAccessibilityPIDsLock = NSLock()
+    private static var manualAccessibilityPIDs: Set<pid_t> = []
+
+    /// Returns true when the flip was attempted for the first time for this pid, meaning a retry
+    /// is worth it. Returns false when we already tried, so the caller stops instead of looping.
+    private func enableManualAccessibility(on appElement: AXUIElement, pid: pid_t) -> Bool {
+        Self.manualAccessibilityPIDsLock.lock()
+        let alreadyTried = Self.manualAccessibilityPIDs.contains(pid)
+        Self.manualAccessibilityPIDs.insert(pid)
+        Self.manualAccessibilityPIDsLock.unlock()
+        guard !alreadyTried else { return false }
+
+        let result = AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        DebugLogger.shared.debug(
+            "[TypingService] Requested AXManualAccessibility for pid \(pid) (\(result.rawValue))",
+            source: "TypingService"
+        )
+        return true
     }
 
     private func getElementStringValue(_ element: AXUIElement) -> String? {
@@ -1070,29 +1173,59 @@ final class TypingService {
         )
     }
 
-    private func captureTextBeforeCursorInFocusedField() -> String {
-        guard let snapshot = self.captureFocusedTextSnapshot() else { return "" }
+    private func captureTextAroundCursorInFocusedField() -> FocusedTextContext? {
+        guard let snapshot = self.captureFocusedTextSnapshot() else {
+            DebugLogger.shared.debug(
+                "[TypingService] No focused element to read (trusted=\(AXIsProcessTrusted()))",
+                source: "TypingService"
+            )
+            return nil
+        }
 
         if let scriptValue = snapshot.appScriptValue,
            let scriptRange = snapshot.appScriptSelectedRange
         {
-            return Self.prefix(in: scriptValue, before: scriptRange.location)
+            return Self.context(in: scriptValue, around: scriptRange.location)
         }
 
         if let value = snapshot.value,
            let selectedRange = snapshot.selectedRange
         {
-            return Self.prefix(in: value, before: selectedRange.location)
+            return Self.context(in: value, around: selectedRange.location)
         }
 
-        return ""
+        // A readable but empty field reports an empty value and no caret range. Treat that as a
+        // known-empty field rather than an unreadable one, so Smart Capitalization can capitalize.
+        if snapshot.value?.isEmpty == true {
+            return .empty
+        }
+
+        // Logged unconditionally: this is the one branch where Smart Capitalization silently
+        // stands down, so the reason needs to be in the log without the typing-log flag.
+        DebugLogger.shared.debug(
+            "[TypingService] Focused field text unavailable "
+                + "(bundle=\(snapshot.bundleIdentifier ?? "nil"), "
+                + "value=\(snapshot.value.map { "\($0.count) chars" } ?? "nil"), "
+                + "range=\(snapshot.selectedRange == nil ? "nil" : "set"), "
+                + "script=\(snapshot.appScriptValue == nil ? "nil" : "set"))",
+            source: "TypingService"
+        )
+        return nil
     }
 
-    private static func prefix(in text: String, before location: Int) -> String {
+    /// How much text on each side of the caret Smart Capitalization looks at. Enough to see the
+    /// end of the previous sentence and the neighbouring lines, small enough to stay cheap.
+    private static let focusedTextContextWindow = 600
+
+    private static func context(in text: String, around location: Int) -> FocusedTextContext {
         let nsText = text as NSString
-        let safeLocation = max(0, min(location, nsText.length))
-        guard safeLocation > 0 else { return "" }
-        return nsText.substring(with: NSRange(location: 0, length: safeLocation))
+        let caret = max(0, min(location, nsText.length))
+        let beforeStart = max(0, caret - self.focusedTextContextWindow)
+        let afterLength = min(self.focusedTextContextWindow, nsText.length - caret)
+        return FocusedTextContext(
+            before: nsText.substring(with: NSRange(location: beforeStart, length: caret - beforeStart)),
+            after: nsText.substring(with: NSRange(location: caret, length: afterLength))
+        )
     }
 
     private struct AppScriptTextSnapshot {

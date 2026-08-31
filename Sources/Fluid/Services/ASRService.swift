@@ -9,6 +9,7 @@ import FluidAudio
 import AppKit
 import AudioToolbox
 import CoreAudio
+import NaturalLanguage
 
 /// Serializes transcription operations and lets teardown cancel the real queued work.
 private actor TranscriptionExecutor {
@@ -4240,7 +4241,13 @@ final class ASRService: ObservableObject {
             result.removeLast()
         }
 
-        if SettingsStore.shared.gaavLowercaseFirstLetterEnabled, let first = result.first, first.isUppercase {
+        if SettingsStore.shared.gaavLowercaseFirstLetterEnabled,
+           !SettingsStore.shared.contextAwareCapitalizationEnabled,
+           let first = result.first,
+           first.isUppercase
+        {
+            // Smart Capitalization supersedes this toggle: when it is on it owns the first
+            // letter outright, which is why the Settings row for this toggle is greyed out.
             result = first.lowercased() + result.dropFirst()
         }
 
@@ -4252,8 +4259,15 @@ final class ASRService: ObservableObject {
     /// Applies split continuous-dictation formatting so transcribed segments chain naturally.
     /// Spacing and context-aware capitalization are independently controlled.
     ///
+    /// `precedingText`/`followingText` are nil when the focused field could not be read at all,
+    /// which is deliberately different from "" (read the field, it is empty).
+    ///
     /// Implements the chaining behavior requested in GitHub issue #390.
-    static func applyContinuousDictationFormatting(_ text: String, precedingText: String) -> String {
+    static func applyContinuousDictationFormatting(
+        _ text: String,
+        precedingText: String?,
+        followingText: String? = nil
+    ) -> String {
         guard !text.isEmpty else { return text }
         let spacingEnabled = SettingsStore.shared.continuousDictationSpacingEnabled
         let smartCapsEnabled = SettingsStore.shared.contextAwareCapitalizationEnabled
@@ -4262,17 +4276,20 @@ final class ASRService: ObservableObject {
         var result = text
 
         if smartCapsEnabled {
-            let precedingTrimmed = precedingText.trimmingCharacters(in: .whitespaces)
-            let boundaryCharacter = self.lastCapitalizationBoundaryCharacter(in: precedingTrimmed)
-            if boundaryCharacter == nil || boundaryCharacter?.isSentenceEndingPunctuation == true {
+            switch self.smartCapitalizationDecision(before: precedingText, after: followingText) {
+            case .capitalize:
                 result = self.replacingFirstLetter(in: result, transform: { $0.uppercased() })
-            } else {
-                result = self.replacingFirstLetter(in: result, transform: { $0.lowercased() })
+            case .lowercase:
+                if !self.firstWordIsProperNoun(in: result) {
+                    result = self.replacingFirstLetter(in: result, transform: { $0.lowercased() })
+                }
+            case .leaveAlone:
+                break
             }
         }
 
         if spacingEnabled {
-            if let lastPreceding = precedingText.last,
+            if let lastPreceding = precedingText?.last,
                !lastPreceding.isWhitespace,
                result.first?.isWhitespace != true
             {
@@ -4287,17 +4304,147 @@ final class ASRService: ObservableObject {
         return result
     }
 
-    private static func lastCapitalizationBoundaryCharacter(in text: String) -> Character? {
+    enum SmartCapitalizationDecision: Equatable {
+        /// The caret sits at the start of a sentence.
+        case capitalize
+        /// The caret sits mid-sentence.
+        case lowercase
+        /// Not enough context to tell, so do not touch what the model produced.
+        case leaveAlone
+    }
+
+    /// Decides what to do with the first letter of a dictation, given the text on each side of
+    /// the caret. Reading both sides is what makes a fresh blank line in the middle of existing
+    /// text resolvable.
+    static func smartCapitalizationDecision(before: String?, after: String?) -> SmartCapitalizationDecision {
+        // The field could not be read. Never invent a capital in that case.
+        guard let before else { return .leaveAlone }
+
+        let boundary = self.lastSentenceBoundary(in: before)
+
+        switch boundary {
+        case .midSentence:
+            return .lowercase
+        case .sentenceEnd:
+            return .capitalize
+        case .lineStart:
+            // Nothing usable before the caret on this line. An empty field starts a sentence.
+            let hasTextAfter = (after ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            let hasTextBefore = before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            guard hasTextBefore || hasTextAfter else { return .capitalize }
+
+            // A fresh line inside existing text: match how the neighbouring lines are written.
+            if let neighbour = self.nearestNeighbourLineFirstLetter(before: before, after: after) {
+                return neighbour.isUppercase ? .capitalize : .lowercase
+            }
+            return .capitalize
+        }
+    }
+
+    private enum SentenceBoundary {
+        case midSentence
+        case sentenceEnd
+        case lineStart
+    }
+
+    /// Walks back from the caret to classify where it sits. Stops at a newline, because the text
+    /// on an earlier line does not tell us whether this line continues a sentence.
+    private static func lastSentenceBoundary(in text: String) -> SentenceBoundary {
+        var scanned = ""
         for character in text.reversed() {
             if character.isNewline {
-                return nil
+                return .lineStart
             }
             if character.isHorizontalWhitespace || character.isClosingPunctuationWrapper {
+                scanned.append(character)
                 continue
             }
-            return character
+            guard character.isSentenceEndingPunctuation else { return .midSentence }
+            // A period is only a sentence end if it is not an abbreviation or an ellipsis.
+            let upToHere = String(text.prefix(text.count - scanned.count))
+            return self.periodEndsSentence(in: upToHere) ? .sentenceEnd : .midSentence
+        }
+        return .lineStart
+    }
+
+    /// Words that end in a period without ending a sentence.
+    private static let nonTerminalAbbreviations: Set<String> = [
+        "e.g.", "i.e.", "etc.", "vs.", "cf.", "al.", "approx.", "est.", "no.",
+        "dr.", "mr.", "mrs.", "ms.", "prof.", "sr.", "jr.", "st.", "mt.", "rev.", "hon.",
+        "jan.", "feb.", "mar.", "apr.", "jun.", "jul.", "aug.", "sep.", "sept.", "oct.", "nov.", "dec.",
+        "mon.", "tue.", "tues.", "wed.", "thu.", "thurs.", "fri.", "sat.", "sun.",
+        "inc.", "ltd.", "co.", "corp.", "dept.", "fig.", "vol.", "p.m.", "a.m.",
+    ]
+
+    /// `text` ends with the punctuation under test. Returns false for ellipses, single-letter
+    /// initials, and the abbreviations above, all of which continue the sentence.
+    private static func periodEndsSentence(in text: String) -> Bool {
+        guard text.hasSuffix(".") else { return true }
+        if text.hasSuffix("..") { return false }
+
+        let lastWord = text
+            .split(whereSeparator: { $0.isWhitespace })
+            .last
+            .map(String.init)?
+            .lowercased() ?? ""
+        if self.nonTerminalAbbreviations.contains(lastWord) { return false }
+
+        // "J." in "Robert J. Oppenheimer" is an initial, not a sentence end.
+        let letters = lastWord.filter { $0.isLetter }
+        if letters.count == 1 { return false }
+
+        return true
+    }
+
+    /// First letter of the closest non-blank line, preferring the line above the caret.
+    private static func nearestNeighbourLineFirstLetter(before: String, after: String?) -> Character? {
+        let linesAbove = before.split(separator: "\n", omittingEmptySubsequences: false).dropLast()
+        for line in linesAbove.reversed() {
+            if let letter = line.first(where: { $0.isLetter }) { return letter }
+        }
+        let linesBelow = (after ?? "").split(separator: "\n", omittingEmptySubsequences: false)
+        for line in linesBelow {
+            if let letter = line.first(where: { $0.isLetter }) { return letter }
         }
         return nil
+    }
+
+    /// True when the first word should keep its capital even mid-sentence: acronyms, the pronoun
+    /// "I", and anything the user spelled out in their custom dictionary such as "Apple" or a name.
+    static func firstWordIsProperNoun(in text: String) -> Bool {
+        guard let firstWord = text
+            .split(whereSeparator: { $0.isWhitespace })
+            .first
+            .map({ $0.trimmingCharacters(in: .punctuationCharacters) }),
+            !firstWord.isEmpty,
+            firstWord.first?.isUppercase == true
+        else {
+            return false
+        }
+
+        let letters = firstWord.filter { $0.isLetter }
+        // "I" and "I'm", plus acronyms such as API or NASA.
+        if letters == "I" { return true }
+        if letters.count > 1, letters.allSatisfy({ $0.isUppercase }) { return true }
+
+        return SettingsStore.shared.customDictionaryEntries.contains { entry in
+            entry.replacement.caseInsensitiveCompare(firstWord) == .orderedSame
+                && entry.replacement.first?.isUppercase == true
+        } || self.firstWordIsRecognizedName(in: text)
+    }
+
+    /// Asks the system name recogniser whether the first word is a person, place, or organisation,
+    /// which is how "Apple shipped it" and "Sean already replied" keep their capital mid-sentence.
+    private static func firstWordIsRecognizedName(in text: String) -> Bool {
+        let tagger = NLTagger(tagSchemes: [.nameType])
+        tagger.string = text
+        let (tag, _) = tagger.tag(at: text.startIndex, unit: .word, scheme: .nameType)
+        switch tag {
+        case .personalName, .placeName, .organizationName:
+            return true
+        default:
+            return false
+        }
     }
 
     private static func replacingFirstLetter(in text: String, transform: (Character) -> String) -> String {

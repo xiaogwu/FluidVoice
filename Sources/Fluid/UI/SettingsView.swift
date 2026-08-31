@@ -1011,7 +1011,9 @@ struct SettingsView: View {
                                         isOn: Binding(
                                             get: { SettingsStore.shared.gaavLowercaseFirstLetterEnabled },
                                             set: { SettingsStore.shared.gaavLowercaseFirstLetterEnabled = $0 }
-                                        )
+                                        ),
+                                        isEnabled: !self.settings.contextAwareCapitalizationEnabled,
+                                        disabledNote: "Smart Capitalization is deciding this for you. Turn it off to control the first letter here."
                                     )
                                     Divider().opacity(0.2)
 
@@ -2026,7 +2028,9 @@ struct SettingsView: View {
         title: String,
         description: String,
         isOn: Binding<Bool>,
-        allowsDescriptionWrapping: Bool = false
+        allowsDescriptionWrapping: Bool = false,
+        isEnabled: Bool = true,
+        disabledNote: String? = nil
     ) -> some View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 2) {
@@ -2037,6 +2041,12 @@ struct SettingsView: View {
                     .font(self.theme.typography.bodySmall)
                     .foregroundStyle(self.settingsSecondaryText)
                     .fixedSize(horizontal: false, vertical: allowsDescriptionWrapping)
+                if !isEnabled, let disabledNote {
+                    Text(disabledNote)
+                        .font(self.theme.typography.bodySmall)
+                        .foregroundStyle(self.theme.palette.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: allowsDescriptionWrapping ? .infinity : nil, alignment: .leading)
 
@@ -2048,7 +2058,9 @@ struct SettingsView: View {
                 .toggleStyle(.switch)
                 .tint(self.theme.palette.accent)
                 .labelsHidden()
+                .disabled(!isEnabled)
         }
+        .opacity(isEnabled ? 1 : 0.5)
     }
 
     private func instructionsBox(

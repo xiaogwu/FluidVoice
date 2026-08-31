@@ -17,6 +17,9 @@ final class HotkeyShortcutTests: XCTestCase {
     private let preferredOutputDeviceUIDKey = "PreferredOutputDeviceUID"
     private let onboardingCompletedKey = "OnboardingCompleted"
     private let experimentalDirectAudioCaptureEnabledKey = "ExperimentalDirectAudioCaptureEnabled"
+    private let gaavLowercaseFirstLetterEnabledKey = "GAAVLowercaseFirstLetterEnabled"
+    private let contextAwareCapitalizationEnabledKey = "ContextAwareCapitalizationEnabled"
+    private let continuousDictationSpacingEnabledKey = "ContinuousDictationSpacingEnabled"
 
     @MainActor
     func testBottomOverlayRapidStopStartStopDoesNotDropFinalHide() async {
@@ -176,6 +179,147 @@ final class HotkeyShortcutTests: XCTestCase {
             SettingsStore.shared.restore(from: document.settings)
 
             XCTAssertEqual(SettingsStore.shared.appMicSelectionMigrationVersion, 1)
+        }
+    }
+
+    // MARK: - Smart Capitalization supersedes Lowercase First Letter
+
+    @MainActor
+    func testSmartCapitalizationOverridesLowercaseFirstLetterAtSentenceStart() {
+        self.withCapitalizationDefaults(lowercaseFirst: true, smartCaps: true) {
+            // Smart Capitalization owns the first letter, so the GAAV lowercase pass stands down.
+            let afterGAAV = ASRService.applyGAAVFormatting("Hello there")
+            XCTAssertEqual(afterGAAV, "Hello there")
+
+            let final = ASRService.applyContinuousDictationFormatting(afterGAAV, precedingText: "")
+            XCTAssertEqual(final, "Hello there")
+        }
+    }
+
+    @MainActor
+    func testLowercaseFirstLetterStillAppliesWhenSmartCapitalizationIsOff() {
+        self.withCapitalizationDefaults(lowercaseFirst: true, smartCaps: false) {
+            XCTAssertEqual(ASRService.applyGAAVFormatting("Hello there"), "hello there")
+        }
+    }
+
+    @MainActor
+    func testSmartCapitalizationCapitalizesInAnEmptyField() {
+        self.withCapitalizationDefaults(lowercaseFirst: false, smartCaps: true) {
+            let final = ASRService.applyContinuousDictationFormatting("hello there", precedingText: "")
+            XCTAssertEqual(final, "Hello there")
+        }
+    }
+
+    @MainActor
+    func testSmartCapitalizationCapitalizesAfterSentenceEndingPunctuation() {
+        self.withCapitalizationDefaults(lowercaseFirst: false, smartCaps: true) {
+            let final = ASRService.applyContinuousDictationFormatting(
+                "hello there",
+                precedingText: "Done already."
+            )
+            XCTAssertEqual(final, "Hello there")
+        }
+    }
+
+    @MainActor
+    func testSmartCapitalizationLowercasesMidSentence() {
+        self.withCapitalizationDefaults(lowercaseFirst: false, smartCaps: true) {
+            let final = ASRService.applyContinuousDictationFormatting(
+                "Hello there",
+                precedingText: "some existing words"
+            )
+            XCTAssertEqual(final, "hello there")
+        }
+    }
+
+    @MainActor
+    func testSmartCapitalizationLeavesTextAloneWhenTheFieldCannotBeRead() {
+        self.withCapitalizationDefaults(lowercaseFirst: true, smartCaps: true) {
+            XCTAssertEqual(
+                ASRService.applyContinuousDictationFormatting("Hello there", precedingText: nil),
+                "Hello there"
+            )
+            XCTAssertEqual(
+                ASRService.applyContinuousDictationFormatting("hello there", precedingText: nil),
+                "hello there"
+            )
+        }
+    }
+
+    // MARK: - Smart Capitalization context rules
+
+    @MainActor
+    func testAbbreviationsAndEllipsesAreNotSentenceEnds() {
+        for preceding in ["for example e.g.", "coffee, tea, etc.", "spoke with Dr.", "trailing off..."] {
+            XCTAssertEqual(
+                ASRService.smartCapitalizationDecision(before: preceding, after: ""),
+                .lowercase,
+                "\"\(preceding)\" should read as mid-sentence"
+            )
+        }
+        XCTAssertEqual(
+            ASRService.smartCapitalizationDecision(before: "That is all.", after: ""),
+            .capitalize
+        )
+    }
+
+    @MainActor
+    func testFreshBlankLineFollowsTheNeighbouringLines() {
+        XCTAssertEqual(
+            ASRService.smartCapitalizationDecision(before: "The first line.\n", after: ""),
+            .capitalize
+        )
+        XCTAssertEqual(
+            ASRService.smartCapitalizationDecision(before: "- fix the parser\n", after: "- ship the build"),
+            .lowercase
+        )
+        XCTAssertEqual(
+            ASRService.smartCapitalizationDecision(before: "\n", after: "Ship the build"),
+            .capitalize
+        )
+    }
+
+    @MainActor
+    func testEmptyFieldCapitalizesButUnreadableFieldDoesNot() {
+        XCTAssertEqual(ASRService.smartCapitalizationDecision(before: "", after: ""), .capitalize)
+        XCTAssertEqual(ASRService.smartCapitalizationDecision(before: nil, after: nil), .leaveAlone)
+    }
+
+    @MainActor
+    func testProperNounsKeepTheirCapitalMidSentence() {
+        for text in ["Apple shipped it", "I think so", "API keys rotated"] {
+            XCTAssertTrue(ASRService.firstWordIsProperNoun(in: text), text)
+        }
+        XCTAssertFalse(ASRService.firstWordIsProperNoun(in: "Hello there"))
+    }
+
+    @MainActor
+    func testMidSentenceDictationDoesNotLowercaseAProperNoun() {
+        self.withCapitalizationDefaults(lowercaseFirst: false, smartCaps: true) {
+            let final = ASRService.applyContinuousDictationFormatting(
+                "Apple shipped it",
+                precedingText: "and then"
+            )
+            XCTAssertEqual(final, "Apple shipped it")
+        }
+    }
+
+    @MainActor
+    private func withCapitalizationDefaults(
+        lowercaseFirst: Bool,
+        smartCaps: Bool,
+        run: () throws -> Void
+    ) rethrows {
+        try self.withRestoredDefaults(keys: [
+            self.gaavLowercaseFirstLetterEnabledKey,
+            self.contextAwareCapitalizationEnabledKey,
+            self.continuousDictationSpacingEnabledKey,
+        ]) {
+            SettingsStore.shared.gaavLowercaseFirstLetterEnabled = lowercaseFirst
+            SettingsStore.shared.contextAwareCapitalizationEnabled = smartCaps
+            SettingsStore.shared.continuousDictationSpacingEnabled = false
+            try run()
         }
     }
 

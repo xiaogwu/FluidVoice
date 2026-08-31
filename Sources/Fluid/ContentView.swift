@@ -242,7 +242,7 @@ struct ContentView: View {
     @State private var previousSidebarItem: SidebarItem? = nil // Track previous for mode transitions
     @State private var playgroundUsed: Bool = SettingsStore.shared.playgroundUsed
     @State private var recordingAppInfo: (name: String, bundleId: String, windowTitle: String)? = nil
-    @State private var recordingPrecedingText: String = ""
+    @State private var recordingFieldContext: TypingService.FocusedTextContext? = nil
 
     // Command Mode State
     // @State private var showCommandMode: Bool = false
@@ -1624,15 +1624,17 @@ struct ContentView: View {
     }
 
     private func captureRecordingFormattingContextIfNeeded() {
-        // Capture text before the caret only when formatting needs focused-field context.
+        // Capture text around the caret only when formatting needs focused-field context.
         if SettingsStore.shared.needsDictationFormattingContext {
-            self.recordingPrecedingText = TypingService.textBeforeCursorInFocusedField()
+            let context = TypingService.textAroundCursorInFocusedField()
+            self.recordingFieldContext = context
             DebugLogger.shared.debug(
-                "Captured preceding text for continuous dictation (chars=\(self.recordingPrecedingText.count))",
+                context.map { "Captured caret context for continuous dictation (before=\($0.before.count) after=\($0.after.count))" }
+                    ?? "Focused field unreadable, skipping smart capitalization for this dictation",
                 source: "ContentView"
             )
         } else {
-            self.recordingPrecedingText = ""
+            self.recordingFieldContext = nil
         }
     }
 
@@ -2269,14 +2271,18 @@ struct ContentView: View {
         finalText = ASRService.applyGAAVFormatting(finalText)
         // Apply Continuous Dictation Mode after GAAV so smart caps use the field
         // context captured at recording start, and the trailing space enables chaining.
-        finalText = ASRService.applyContinuousDictationFormatting(finalText, precedingText: self.recordingPrecedingText)
+        finalText = ASRService.applyContinuousDictationFormatting(
+            finalText,
+            precedingText: self.recordingFieldContext?.before,
+            followingText: self.recordingFieldContext?.after
+        )
         finalText = ASRService.applyTerminalLiteralAutocompleteSpacing(
             finalText,
             appName: appInfo.name,
             bundleID: appInfo.bundleId,
             windowTitle: appInfo.windowTitle
         )
-        self.recordingPrecedingText = ""
+        self.recordingFieldContext = nil
         self.asr.finalText = finalText
         if route == .onboardingSandbox,
            self.isOnboardingVoicePlaygroundStepActive,
@@ -2734,10 +2740,14 @@ struct ContentView: View {
             windowTitle: appInfo.windowTitle
         )
         let gaavText = ASRService.applyGAAVFormatting(literalFormattedText)
-        let precedingText = SettingsStore.shared.needsDictationFormattingContext
-            ? TypingService.textBeforeCursorInFocusedField()
-            : ""
-        var finalText = ASRService.applyContinuousDictationFormatting(gaavText, precedingText: precedingText)
+        let fieldContext = SettingsStore.shared.needsDictationFormattingContext
+            ? TypingService.textAroundCursorInFocusedField()
+            : nil
+        var finalText = ASRService.applyContinuousDictationFormatting(
+            gaavText,
+            precedingText: fieldContext?.before,
+            followingText: fieldContext?.after
+        )
         finalText = ASRService.applyTerminalLiteralAutocompleteSpacing(
             finalText,
             appName: appInfo.name,
@@ -2841,17 +2851,21 @@ struct ContentView: View {
             windowTitle: appInfo.windowTitle
         )
         finalText = ASRService.applyGAAVFormatting(finalText)
-        let precedingText = SettingsStore.shared.needsDictationFormattingContext
-            ? TypingService.textBeforeCursorInFocusedField()
-            : ""
-        finalText = ASRService.applyContinuousDictationFormatting(finalText, precedingText: precedingText)
+        let fieldContext = SettingsStore.shared.needsDictationFormattingContext
+            ? TypingService.textAroundCursorInFocusedField()
+            : nil
+        finalText = ASRService.applyContinuousDictationFormatting(
+            finalText,
+            precedingText: fieldContext?.before,
+            followingText: fieldContext?.after
+        )
         finalText = ASRService.applyTerminalLiteralAutocompleteSpacing(
             finalText,
             appName: appInfo.name,
             bundleID: appInfo.bundleId,
             windowTitle: appInfo.windowTitle
         )
-        self.recordingPrecedingText = ""
+        self.recordingFieldContext = nil
         let outputPlan = ASRService.makeDictationLiteralOutputPlan(
             for: finalText,
             appName: appInfo.name,
