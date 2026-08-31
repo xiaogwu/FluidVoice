@@ -197,6 +197,24 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    enum OutputSelectionMode: String, Codable, CaseIterable, Identifiable {
+        case system
+        case manual
+
+        var id: String {
+            self.rawValue
+        }
+
+        var displayName: String {
+            switch self {
+            case .system:
+                return "Follow System Settings"
+            case .manual:
+                return "Use Preferred Output"
+            }
+        }
+    }
+
     enum DictationPromptSelection: Equatable {
         case off, `default`, privateAI
         case profile(String)
@@ -1852,6 +1870,28 @@ final class SettingsStore: ObservableObject {
         set { self.defaults.set(newValue, forKey: Keys.appMicSelectionMigrationVersion) }
     }
 
+    var outputSelectionMode: OutputSelectionMode {
+        get {
+            guard let rawValue = self.defaults.string(forKey: Keys.outputSelectionMode),
+                  let mode = OutputSelectionMode(rawValue: rawValue)
+            else {
+                return .manual
+            }
+            return mode
+        }
+        set {
+            objectWillChange.send()
+            self.defaults.set(newValue.rawValue, forKey: Keys.outputSelectionMode)
+        }
+    }
+
+    func recordOutputDeviceSelection(_ uid: String) {
+        guard uid.isEmpty == false else { return }
+
+        self.outputSelectionMode = .manual
+        self.preferredOutputDeviceUID = uid
+    }
+
     var visualizerNoiseThreshold: Double {
         get {
             let value = self.defaults.double(forKey: Keys.visualizerNoiseThreshold)
@@ -2451,6 +2491,13 @@ final class SettingsStore: ObservableObject {
             self.defaults.set(false, forKey: Keys.onboardingPlaygroundValidated)
             self.defaults.set(false, forKey: Keys.onboardingPlaygroundSkipped)
             self.defaults.set("en", forKey: Keys.onboardingSelectedLanguageID)
+            // Fresh installs follow the system input and output. Existing installs, which
+            // present identically (no stored mode), take the other branch and are untouched.
+            self.defaults.set(MicrophoneSelectionMode.system.rawValue, forKey: Keys.microphoneSelectionMode)
+            self.defaults.set(OutputSelectionMode.system.rawValue, forKey: Keys.outputSelectionMode)
+            // Mark as already migrated so migrateToAppOnlySelectionIfNeeded doesn't pin the
+            // built-in mic over this seeded .system value on its next run.
+            self.defaults.set(MicrophonePreferenceCoordinator.appOnlyMigrationVersion, forKey: Keys.appMicSelectionMigrationVersion)
         } else {
             self.defaults.set(true, forKey: Keys.onboardingCompleted)
             self.defaults.set(0, forKey: Keys.onboardingCurrentStep)
@@ -3038,6 +3085,7 @@ final class SettingsStore: ObservableObject {
             preferredInputDeviceUID: self.preferredInputDeviceUID,
             preferredOutputDeviceUID: self.preferredOutputDeviceUID,
             microphoneSelectionMode: self.microphoneSelectionMode,
+            outputSelectionMode: self.outputSelectionMode,
             visualizerNoiseThreshold: self.visualizerNoiseThreshold,
             overlayPosition: self.overlayPosition,
             overlayBottomOffset: self.overlayBottomOffset,
@@ -3162,6 +3210,7 @@ final class SettingsStore: ObservableObject {
             // legacy setting that migration version 1 replaced.
             self.appMicSelectionMigrationVersion = max(self.appMicSelectionMigrationVersion, 1)
         }
+        self.outputSelectionMode = payload.outputSelectionMode ?? .manual
         self.visualizerNoiseThreshold = payload.visualizerNoiseThreshold
         self.overlayPosition = payload.overlayPosition
         self.overlayBottomOffset = payload.overlayBottomOffset
@@ -4902,6 +4951,7 @@ private extension SettingsStore {
         static let preferredOutputDeviceUID = "PreferredOutputDeviceUID"
         static let microphoneSelectionMode = "MicrophoneSelectionMode"
         static let appMicSelectionMigrationVersion = "AppOnlyMicrophoneSelectionMigrationVersion"
+        static let outputSelectionMode = "OutputSelectionMode"
         static let visualizerNoiseThreshold = "VisualizerNoiseThreshold"
         static let launchAtStartup = "LaunchAtStartup"
         static let showInDock = "ShowInDock"

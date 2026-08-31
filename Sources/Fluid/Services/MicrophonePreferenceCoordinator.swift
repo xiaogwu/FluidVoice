@@ -5,6 +5,8 @@ import Foundation
 protocol AudioDeviceManaging {
     func listInputDevices() -> [AudioDevice.Device]
     func defaultInputDevice() -> AudioDevice.Device?
+    func listOutputDevices() -> [AudioDevice.Device]
+    func defaultOutputDevice() -> AudioDevice.Device?
 }
 
 struct CoreAudioDeviceManager: AudioDeviceManaging {
@@ -15,11 +17,21 @@ struct CoreAudioDeviceManager: AudioDeviceManaging {
     func defaultInputDevice() -> AudioDevice.Device? {
         AudioDevice.getDefaultInputDevice()
     }
+
+    func listOutputDevices() -> [AudioDevice.Device] {
+        AudioDevice.listOutputDevices()
+    }
+
+    func defaultOutputDevice() -> AudioDevice.Device? {
+        AudioDevice.getDefaultOutputDevice()
+    }
 }
 
 @MainActor
 final class MicrophonePreferenceCoordinator: ObservableObject {
-    private static let appOnlyMigrationVersion = 1
+    // Referenced by SettingsStore when seeding a fresh install's mic mode to .system,
+    // so the seed is treated as already migrated (see bootstrapOnboardingState).
+    static let appOnlyMigrationVersion = 1
 
     private let settings: SettingsStore
     private let devices: any AudioDeviceManaging

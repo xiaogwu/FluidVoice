@@ -384,7 +384,11 @@ struct ContentView: View {
                 // Hardware change detected → refresh device lists
                 self.refreshDevices()
 
-                if let sysOut = AudioDevice.getDefaultOutputDevice()?.uid {
+                // Mode-aware: unconditionally following the system default would silently
+                // override a pinned output device.
+                if self.settings.outputSelectionMode == .system,
+                   let sysOut = AudioDevice.getDefaultOutputDevice()?.uid
+                {
                     self.selectedOutputUID = sysOut
                 }
             }
@@ -613,7 +617,8 @@ struct ContentView: View {
                     self.selectedOutputUID = defOut
                 }
 
-                if let prefOut = SettingsStore.shared.preferredOutputDeviceUID,
+                if SettingsStore.shared.outputSelectionMode == .manual,
+                   let prefOut = SettingsStore.shared.preferredOutputDeviceUID,
                    !prefOut.isEmpty,
                    outputDevices.first(where: { $0.uid == prefOut }) != nil
                 {
@@ -4398,7 +4403,9 @@ private extension ContentView {
         if SettingsStore.shared.microphoneSelectionMode == .manual {
             self.selectedInputUID = SettingsStore.shared.preferredInputDeviceUID ?? ""
         }
-        self.selectedOutputUID = SettingsStore.shared.preferredOutputDeviceUID ?? ""
+        if SettingsStore.shared.outputSelectionMode == .manual {
+            self.selectedOutputUID = SettingsStore.shared.preferredOutputDeviceUID ?? ""
+        }
         self.enableDebugLogs = SettingsStore.shared.enableDebugLogs
         self.hotkeyMode = SettingsStore.shared.hotkeyMode
         self.enableStreamingPreview = SettingsStore.shared.enableStreamingPreview

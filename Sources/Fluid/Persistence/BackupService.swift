@@ -65,6 +65,8 @@ struct SettingsBackupPayload: Codable, Equatable {
     let preferredInputDeviceUID: String?
     let preferredOutputDeviceUID: String?
     let microphoneSelectionMode: SettingsStore.MicrophoneSelectionMode?
+    // Optional so backups created before output-follow shipped still decode; missing means .manual.
+    let outputSelectionMode: SettingsStore.OutputSelectionMode?
     let visualizerNoiseThreshold: Double
     let overlayPosition: SettingsStore.OverlayPosition
     let overlayBottomOffset: Double

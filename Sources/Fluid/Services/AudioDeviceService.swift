@@ -155,6 +155,23 @@ nonisolated enum AudioDevice {
         return self.listAllDevices().first { $0.uid == uid }?.id
     }
 
+    /// True when `device` is the one whose UID matches `defaultUID`. UID-based so two
+    /// identically-named devices never both get annotated "System Default".
+    static func isSystemDefault(_ device: Device, defaultUID: String?) -> Bool {
+        guard let defaultUID, defaultUID.isEmpty == false else { return false }
+        return device.uid == defaultUID
+    }
+
+    /// 1-based position of `device` among same-named devices in `devices`, or nil when its
+    /// name is unique. Used to disambiguate rows like two "LG UltraFine Display Audio".
+    static func occurrenceIndex(of device: Device, in devices: [Device]) -> Int? {
+        let sameName = devices.filter { $0.name == device.name }
+        guard sameName.count > 1,
+              let index = sameName.firstIndex(where: { $0.uid == device.uid })
+        else { return nil }
+        return index + 1
+    }
+
     private static func getDefaultDeviceId(selector: AudioObjectPropertySelector) -> AudioObjectID? {
         var address = AudioObjectPropertyAddress(
             mSelector: selector,

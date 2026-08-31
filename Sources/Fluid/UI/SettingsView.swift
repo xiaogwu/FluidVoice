@@ -13,6 +13,8 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     private static let followSystemInputSelectionID = "__fluidvoice_follow_system_input__"
+    // Distinct from the input sentinel, and from "" which already means "Loading...".
+    private static let followSystemOutputSelectionID = "__fluidvoice_follow_system_output__"
 
     private struct ShortcutRowContent {
         let icon: String
@@ -56,6 +58,8 @@ struct SettingsView: View {
     // which races with SwiftUI's AttributeGraph metadata processing and causes EXC_BAD_ACCESS crashes.
     @State private var cachedDefaultInputName: String = ""
     @State private var cachedDefaultOutputName: String = ""
+    @State private var cachedDefaultInputUID: String?
+    @State private var cachedDefaultOutputUID: String?
 
     // Analytics consent UI state (default ON; user can opt-out)
     @State private var shareAnonymousAnalytics: Bool = SettingsStore.shared.shareAnonymousAnalytics
@@ -114,6 +118,47 @@ struct SettingsView: View {
             return "Follow System Settings"
         }
         return "Follow System Settings (\(self.cachedDefaultInputName))"
+    }
+
+    private var outputDeviceSelection: Binding<String> {
+        Binding(
+            get: {
+                self.settings.outputSelectionMode == .system
+                    ? Self.followSystemOutputSelectionID
+                    : self.selectedOutputUID
+            },
+            set: { newUID in
+                guard !newUID.isEmpty else { return }
+                guard !self.asr.isRunning else {
+                    DebugLogger.shared.warning(
+                        "Cannot change output device during recording",
+                        source: "SettingsView"
+                    )
+                    return
+                }
+
+                if newUID == Self.followSystemOutputSelectionID {
+                    self.settings.outputSelectionMode = .system
+                    if let systemOutput = self.appServices.outputDevicePreferenceCoordinator
+                        .outputDeviceForPlayback(availableOutputs: self.outputDevices)
+                    {
+                        self.selectedOutputUID = systemOutput.uid
+                    }
+                    return
+                }
+
+                self.selectedOutputUID = newUID
+                self.settings.recordOutputDeviceSelection(newUID)
+                _ = AudioDevice.setDefaultOutputDevice(uid: newUID)
+            }
+        )
+    }
+
+    private var followSystemOutputTitle: String {
+        guard self.cachedDefaultOutputName.isEmpty == false else {
+            return "Follow System Settings"
+        }
+        return "Follow System Settings (\(self.cachedDefaultOutputName))"
     }
 
     private var isRecordingAnyShortcut: Bool {
@@ -1123,9 +1168,11 @@ struct SettingsView: View {
 
                             Button {
                                 self.refreshDevices()
-                                // Update cached default device names on refresh
+                                // Update cached default device names/UIDs on refresh
                                 self.cachedDefaultInputName = AudioDevice.getDefaultInputDevice()?.name ?? ""
+                                self.cachedDefaultInputUID = AudioDevice.getDefaultInputDevice()?.uid
                                 self.cachedDefaultOutputName = AudioDevice.getDefaultOutputDevice()?.name ?? ""
+                                self.cachedDefaultOutputUID = AudioDevice.getDefaultOutputDevice()?.uid
                             } label: {
                                 Label("Refresh", systemImage: "arrow.clockwise")
                             }
@@ -1160,8 +1207,9 @@ struct SettingsView: View {
                                 .disabled(self.asr.isRunning)
                                 // Sync selection when devices load or change
                                 .onChange(of: self.inputDevices) { _, newDevices in
-                                    // Update cached default device name when device list changes
+                                    // Update cached default device name/UID when device list changes
                                     self.cachedDefaultInputName = AudioDevice.getDefaultInputDevice()?.name ?? ""
+                                    self.cachedDefaultInputUID = AudioDevice.getDefaultInputDevice()?.uid
 
                                     guard !newDevices.isEmpty else { return }
 
@@ -1178,58 +1226,45 @@ struct SettingsView: View {
                                     .font(self.theme.typography.bodyStrong)
                                     .foregroundStyle(self.settingsTitleText)
                                 Spacer()
-                                Picker("", selection: self.$selectedOutputUID) {
+                                Picker("", selection: self.outputDeviceSelection) {
+                                    Text(self.followSystemOutputTitle)
+                                        .tag(Self.followSystemOutputSelectionID)
+                                    Divider()
+
                                     // Handle empty state gracefully
                                     if self.outputDevices.isEmpty {
                                         Text("Loading...").tag("")
                                     } else {
                                         ForEach(self.outputDevices, id: \.uid) { dev in
-                                            // Add "(System Default)" tag using cached name to avoid CoreAudio calls during layout
-                                            let isSystemDefault = !self.cachedDefaultOutputName.isEmpty && dev.name == self.cachedDefaultOutputName
-                                            Text(isSystemDefault ? "\(dev.name) (System Default)" : dev.name).tag(dev.uid)
+                                            Text(self.outputDeviceTitle(dev)).tag(dev.uid)
                                         }
                                     }
                                 }
                                 .pickerStyle(.menu)
                                 .frame(width: 240)
                                 .disabled(self.asr.isRunning) // Disable device changes during recording
-                                .onChange(of: self.selectedOutputUID) { oldUID, newUID in
-                                    guard !newUID.isEmpty else { return }
-
-                                    // Prevent device changes during active recording
-                                    if self.asr.isRunning {
-                                        DebugLogger.shared.warning("Cannot change output device during recording", source: "SettingsView")
-                                        // Revert to previous value
-                                        self.selectedOutputUID = oldUID
-                                        return
-                                    }
-
-                                    SettingsStore.shared.preferredOutputDeviceUID = newUID
-                                    _ = AudioDevice.setDefaultOutputDevice(uid: newUID)
-                                }
                                 // Sync selection when devices load or change
                                 .onChange(of: self.outputDevices) { _, newDevices in
-                                    // Update cached default device name when device list changes
+                                    // Update cached default device name/UID when device list changes
                                     self.cachedDefaultOutputName = AudioDevice.getDefaultOutputDevice()?.name ?? ""
+                                    self.cachedDefaultOutputUID = AudioDevice.getDefaultOutputDevice()?.uid
 
-                                    if !newDevices.isEmpty {
-                                        let currentValid = newDevices.contains { $0.uid == self.selectedOutputUID }
-                                        if !currentValid {
-                                            if let prefUID = SettingsStore.shared.preferredOutputDeviceUID,
-                                               newDevices.contains(where: { $0.uid == prefUID })
-                                            {
-                                                self.selectedOutputUID = prefUID
-                                            } else if let defaultUID = AudioDevice.getDefaultOutputDevice()?.uid,
-                                                      newDevices.contains(where: { $0.uid == defaultUID })
-                                            {
-                                                self.selectedOutputUID = defaultUID
-                                            } else {
-                                                self.selectedOutputUID = newDevices.first?.uid ?? ""
-                                            }
+                                    guard !newDevices.isEmpty else { return }
+
+                                    let currentValid = newDevices.contains { $0.uid == self.selectedOutputUID }
+                                    if !currentValid {
+                                        if let resolved = self.appServices.outputDevicePreferenceCoordinator
+                                            .outputDeviceForPlayback(availableOutputs: newDevices)
+                                        {
+                                            self.selectedOutputUID = resolved.uid
+                                        } else {
+                                            self.selectedOutputUID = newDevices.first?.uid ?? ""
                                         }
                                     }
                                 }
                             }
+
+                            self.outputPinNote
 
                             self.microphoneQualityGuidance
                         }
@@ -1567,7 +1602,9 @@ struct SettingsView: View {
                 // CRITICAL FIX: Populate cached default device names after onAppear, not during view body evaluation.
                 // This avoids the CoreAudio/SwiftUI AttributeGraph race condition that causes EXC_BAD_ACCESS.
                 self.cachedDefaultInputName = AudioDevice.getDefaultInputDevice()?.name ?? ""
+                self.cachedDefaultInputUID = AudioDevice.getDefaultInputDevice()?.uid
                 self.cachedDefaultOutputName = AudioDevice.getDefaultOutputDevice()?.name ?? ""
+                self.cachedDefaultOutputUID = AudioDevice.getDefaultOutputDevice()?.uid
                 self.refreshRollbackState()
                 self.settings.refreshLaunchAtStartupStatus(clearError: true, logMismatch: false)
                 self.refreshAudioHistoryUsage()
@@ -2287,10 +2324,13 @@ private extension SettingsView {
     }
 
     func inputDeviceTitle(_ device: AudioDevice.Device) -> String {
+        var name = device.name
+        if let occurrence = AudioDevice.occurrenceIndex(of: device, in: self.inputDevices) {
+            name += " (\(occurrence))"
+        }
+
         var annotations: [String] = []
-        if self.cachedDefaultInputName.isEmpty == false,
-           device.name == self.cachedDefaultInputName
-        {
+        if AudioDevice.isSystemDefault(device, defaultUID: self.cachedDefaultInputUID) {
             annotations.append("System Default")
         }
         if device.isBuiltIn {
@@ -2299,8 +2339,18 @@ private extension SettingsView {
             annotations.append("Reduces output quality")
         }
 
-        guard annotations.isEmpty == false else { return device.name }
-        return "\(device.name) (\(annotations.joined(separator: ", ")))"
+        guard annotations.isEmpty == false else { return name }
+        return "\(name) (\(annotations.joined(separator: ", ")))"
+    }
+
+    func outputDeviceTitle(_ device: AudioDevice.Device) -> String {
+        var name = device.name
+        if let occurrence = AudioDevice.occurrenceIndex(of: device, in: self.outputDevices) {
+            name += " (\(occurrence))"
+        }
+
+        guard AudioDevice.isSystemDefault(device, defaultUID: self.cachedDefaultOutputUID) else { return name }
+        return "\(name) (System Default)"
     }
 
     @ViewBuilder
@@ -2340,14 +2390,42 @@ private extension SettingsView {
             Image(systemName: "info.circle")
                 .foregroundStyle(self.settingsSecondaryText)
                 .font(self.theme.typography.bodyStrong)
-            Text(self.settings.microphoneSelectionMode == .system
-                ? "FluidVoice follows the microphone selected in macOS System Settings."
-                : "FluidVoice uses this microphone independently from the macOS default.")
-            .font(self.theme.typography.bodySmall)
-            .foregroundStyle(self.settingsSecondaryText)
-            .fixedSize(horizontal: false, vertical: true)
+            Text(self.audioDeviceModeInfoText)
+                .font(self.theme.typography.bodySmall)
+                .foregroundStyle(self.settingsSecondaryText)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 4)
+    }
+
+    var audioDeviceModeInfoText: String {
+        let inputFollows = self.settings.microphoneSelectionMode == .system
+        let outputFollows = self.settings.outputSelectionMode == .system
+
+        switch (inputFollows, outputFollows) {
+        case (true, true):
+            return "FluidVoice follows the microphone and output device selected in macOS System Settings."
+        case (true, false):
+            return "FluidVoice follows the microphone selected in macOS System Settings. The output device below is used independently from the macOS default."
+        case (false, true):
+            return "FluidVoice follows the output device selected in macOS System Settings. The microphone below is used independently from the macOS default."
+        case (false, false):
+            return "FluidVoice uses the microphone and output device below independently from the macOS defaults."
+        }
+    }
+
+    @ViewBuilder
+    var outputPinNote: some View {
+        if self.settings.outputSelectionMode == .manual {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.circle")
+                    .foregroundStyle(self.settingsSecondaryText)
+                Text("Pinning an output device also changes the macOS default output device for every app.")
+                    .font(self.theme.typography.bodySmall)
+                    .foregroundStyle(self.settingsSecondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 

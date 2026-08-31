@@ -13,6 +13,9 @@ final class HotkeyShortcutTests: XCTestCase {
     private let microphoneSelectionModeKey = "MicrophoneSelectionMode"
     private let preferredInputDeviceUIDKey = "PreferredInputDeviceUID"
     private let appOnlyMicMigrationVersionKey = "AppOnlyMicrophoneSelectionMigrationVersion"
+    private let outputSelectionModeKey = "OutputSelectionMode"
+    private let preferredOutputDeviceUIDKey = "PreferredOutputDeviceUID"
+    private let onboardingCompletedKey = "OnboardingCompleted"
     private let experimentalDirectAudioCaptureEnabledKey = "ExperimentalDirectAudioCaptureEnabled"
 
     @MainActor
@@ -814,6 +817,273 @@ final class HotkeyShortcutTests: XCTestCase {
         }
     }
 
+    // MARK: - Output device follow-system tests
+
+    @MainActor
+    func testOutputSystemModeResolvesToCurrentDefault() throws {
+        try self.withRestoredDefaults(keys: [
+            self.outputSelectionModeKey,
+            self.preferredOutputDeviceUIDKey,
+        ]) {
+            let razer = Self.outputDevice(uid: "razer", name: "Razer Speakers")
+            let devices = FakeAudioDeviceManager(
+                inputs: [],
+                defaultInputUID: nil,
+                outputs: [Self.outputDevice(uid: "macbook", name: "MacBook Pro Speakers"), razer],
+                defaultOutputUID: "razer"
+            )
+            let coordinator = OutputDevicePreferenceCoordinator(settings: .shared, devices: devices)
+            SettingsStore.shared.outputSelectionMode = .system
+
+            let resolved = coordinator.outputDeviceForPlayback()
+
+            XCTAssertEqual(resolved, razer)
+        }
+    }
+
+    @MainActor
+    func testOutputSystemModeFallsBackWhenDefaultIsAbsent() throws {
+        try self.withRestoredDefaults(keys: [
+            self.outputSelectionModeKey,
+            self.preferredOutputDeviceUIDKey,
+        ]) {
+            let macbook = Self.outputDevice(uid: "macbook", name: "MacBook Pro Speakers")
+            let devices = FakeAudioDeviceManager(
+                inputs: [],
+                defaultInputUID: nil,
+                outputs: [macbook],
+                defaultOutputUID: nil
+            )
+            let coordinator = OutputDevicePreferenceCoordinator(settings: .shared, devices: devices)
+            SettingsStore.shared.outputSelectionMode = .system
+
+            let resolved = coordinator.outputDeviceForPlayback(
+                availableOutputs: devices.outputs,
+                defaultOutputUID: "disconnected-device",
+                persistFallback: true
+            )
+
+            XCTAssertEqual(resolved, macbook)
+        }
+    }
+
+    @MainActor
+    func testOutputSystemModeNeverPersistsResolvedUID() throws {
+        try self.withRestoredDefaults(keys: [
+            self.outputSelectionModeKey,
+            self.preferredOutputDeviceUIDKey,
+        ]) {
+            let razer = Self.outputDevice(uid: "razer", name: "Razer Speakers")
+            let devices = FakeAudioDeviceManager(
+                inputs: [],
+                defaultInputUID: nil,
+                outputs: [razer],
+                defaultOutputUID: "razer"
+            )
+            let coordinator = OutputDevicePreferenceCoordinator(settings: .shared, devices: devices)
+            SettingsStore.shared.outputSelectionMode = .system
+            SettingsStore.shared.preferredOutputDeviceUID = nil
+
+            _ = coordinator.outputDeviceForPlayback(
+                availableOutputs: devices.outputs,
+                persistFallback: true
+            )
+
+            XCTAssertNil(SettingsStore.shared.preferredOutputDeviceUID)
+        }
+    }
+
+    @MainActor
+    func testOutputManualModeResolvesToPinnedUIDWhenConnectedAndFallsBackWhenNot() throws {
+        try self.withRestoredDefaults(keys: [
+            self.outputSelectionModeKey,
+            self.preferredOutputDeviceUIDKey,
+        ]) {
+            let studio = Self.outputDevice(uid: "studio", name: "Studio Display Speakers")
+            let macbook = Self.outputDevice(uid: "macbook", name: "MacBook Pro Speakers")
+            let devices = FakeAudioDeviceManager(
+                inputs: [],
+                defaultInputUID: nil,
+                outputs: [macbook, studio],
+                defaultOutputUID: "macbook"
+            )
+            let coordinator = OutputDevicePreferenceCoordinator(settings: .shared, devices: devices)
+            SettingsStore.shared.outputSelectionMode = .manual
+            SettingsStore.shared.preferredOutputDeviceUID = "studio"
+
+            XCTAssertEqual(coordinator.outputDeviceForPlayback(), studio)
+
+            SettingsStore.shared.preferredOutputDeviceUID = "disconnected-usb"
+            XCTAssertEqual(coordinator.outputDeviceForPlayback(), macbook)
+        }
+    }
+
+    @MainActor
+    func testSwitchingToSystemAndBackRestoresPreviousOutputPin() throws {
+        try self.withRestoredDefaults(keys: [
+            self.outputSelectionModeKey,
+            self.preferredOutputDeviceUIDKey,
+        ]) {
+            SettingsStore.shared.outputSelectionMode = .manual
+            SettingsStore.shared.preferredOutputDeviceUID = "studio"
+
+            SettingsStore.shared.outputSelectionMode = .system
+            XCTAssertEqual(SettingsStore.shared.preferredOutputDeviceUID, "studio")
+
+            SettingsStore.shared.outputSelectionMode = .manual
+            XCTAssertEqual(SettingsStore.shared.preferredOutputDeviceUID, "studio")
+        }
+    }
+
+    func testOutputSelectionModePersistsAcrossRelaunch() throws {
+        try self.withRestoredDefaults(keys: [self.outputSelectionModeKey]) {
+            SettingsStore.shared.outputSelectionMode = .system
+
+            // Simulate relaunch: a fresh read must observe the same persisted mode.
+            XCTAssertEqual(SettingsStore.shared.outputSelectionMode, .system)
+        }
+    }
+
+    func testUIDBasedLabelingAnnotatesExactlyOneOfTwoIdenticallyNamedDevices() {
+        let first = Self.outputDevice(uid: "lg-1", name: "LG UltraFine Display Audio")
+        let second = Self.outputDevice(uid: "lg-2", name: "LG UltraFine Display Audio")
+        let devices = [first, second]
+
+        XCTAssertTrue(AudioDevice.isSystemDefault(first, defaultUID: "lg-1"))
+        XCTAssertFalse(AudioDevice.isSystemDefault(second, defaultUID: "lg-1"))
+        XCTAssertEqual(devices.filter { AudioDevice.isSystemDefault($0, defaultUID: "lg-1") }.count, 1)
+    }
+
+    func testRepeatedDeviceNamesGetDistinctOccurrenceIndexes() {
+        let first = Self.outputDevice(uid: "lg-1", name: "LG UltraFine Display Audio")
+        let second = Self.outputDevice(uid: "lg-2", name: "LG UltraFine Display Audio")
+        let unique = Self.outputDevice(uid: "macbook", name: "MacBook Pro Speakers")
+        let devices = [first, second, unique]
+
+        XCTAssertEqual(AudioDevice.occurrenceIndex(of: first, in: devices), 1)
+        XCTAssertEqual(AudioDevice.occurrenceIndex(of: second, in: devices), 2)
+        XCTAssertNil(AudioDevice.occurrenceIndex(of: unique, in: devices))
+    }
+
+    @MainActor
+    func testBackupWithoutOutputModeDecodesToManual() async throws {
+        let document = await BackupService.shared.makeBackupDocument()
+
+        try self.withRestoredDefaults(keys: [self.outputSelectionModeKey]) {
+            let encoded = try BackupService.shared.encode(document)
+            var root = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            var settings = try XCTUnwrap(root["settings"] as? [String: Any])
+            settings.removeValue(forKey: "outputSelectionMode")
+            root["settings"] = settings
+
+            let backup = try BackupService.shared.decode(JSONSerialization.data(withJSONObject: root))
+            XCTAssertNil(backup.settings.outputSelectionMode)
+
+            SettingsStore.shared.restore(from: backup.settings)
+            XCTAssertEqual(SettingsStore.shared.outputSelectionMode, .manual)
+        }
+    }
+
+    @MainActor
+    func testBackupWithExplicitSystemOutputModeIsHonored() async throws {
+        let document = await BackupService.shared.makeBackupDocument()
+
+        try self.withRestoredDefaults(keys: [
+            self.outputSelectionModeKey,
+            self.preferredOutputDeviceUIDKey,
+        ]) {
+            let encoded = try BackupService.shared.encode(document)
+            var root = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            var settings = try XCTUnwrap(root["settings"] as? [String: Any])
+            settings["outputSelectionMode"] = SettingsStore.OutputSelectionMode.system.rawValue
+            settings["preferredOutputDeviceUID"] = "legacy-system-speakers"
+            root["settings"] = settings
+
+            let backup = try BackupService.shared.decode(JSONSerialization.data(withJSONObject: root))
+            SettingsStore.shared.restore(from: backup.settings)
+
+            XCTAssertEqual(SettingsStore.shared.outputSelectionMode, .system)
+            XCTAssertEqual(SettingsStore.shared.preferredOutputDeviceUID, "legacy-system-speakers")
+        }
+    }
+
+    @MainActor
+    func testFirstRunSeedsSystemModeForBothInputAndOutputWithoutMigrationOverride() throws {
+        try self.withRestoredDefaults(keys: [
+            self.onboardingCompletedKey,
+            self.microphoneSelectionModeKey,
+            self.outputSelectionModeKey,
+            self.appOnlyMicMigrationVersionKey,
+            self.preferredInputDeviceUIDKey,
+            "PlaygroundUsed",
+            self.legacyHotkeyShortcutKey,
+            self.primaryDictationShortcutsKey,
+            "SelectedProviderID",
+            "CustomDictionaryEntries",
+            "SavedProviders",
+            "SelectedSpeechModel",
+        ]) {
+            // Clear every hasLegacyUsageSignals() input so this reads as a genuinely new install.
+            UserDefaults.standard.removeObject(forKey: self.onboardingCompletedKey)
+            UserDefaults.standard.removeObject(forKey: self.microphoneSelectionModeKey)
+            UserDefaults.standard.removeObject(forKey: self.outputSelectionModeKey)
+            UserDefaults.standard.removeObject(forKey: "PlaygroundUsed")
+            UserDefaults.standard.removeObject(forKey: self.legacyHotkeyShortcutKey)
+            UserDefaults.standard.removeObject(forKey: self.primaryDictationShortcutsKey)
+            UserDefaults.standard.removeObject(forKey: "SelectedProviderID")
+            UserDefaults.standard.removeObject(forKey: "CustomDictionaryEntries")
+            UserDefaults.standard.removeObject(forKey: "SavedProviders")
+            UserDefaults.standard.removeObject(forKey: "SelectedSpeechModel")
+            SettingsStore.shared.appMicSelectionMigrationVersion = 0
+
+            SettingsStore.shared.bootstrapOnboardingState(isTrueFirstOpen: true)
+
+            XCTAssertEqual(SettingsStore.shared.microphoneSelectionMode, .system)
+            XCTAssertEqual(SettingsStore.shared.outputSelectionMode, .system)
+
+            // The seeded install must be treated as already migrated, or the
+            // built-in-mic migration would silently pin over the seeded .system mode.
+            let builtIn = Self.device(
+                uid: "internal",
+                name: "MacBook Pro Microphone",
+                transportType: kAudioDeviceTransportTypeBuiltIn
+            )
+            let devices = FakeAudioDeviceManager(inputs: [builtIn], defaultInputUID: "internal")
+            let coordinator = MicrophonePreferenceCoordinator(settings: .shared, devices: devices)
+            coordinator.migrateToAppOnlySelectionIfNeeded()
+
+            XCTAssertEqual(SettingsStore.shared.microphoneSelectionMode, .system)
+        }
+    }
+
+    @MainActor
+    func testUpgradingInstallKeepsExistingInputModeAndDefaultsOutputToManual() throws {
+        try self.withRestoredDefaults(keys: [
+            self.onboardingCompletedKey,
+            self.microphoneSelectionModeKey,
+            self.outputSelectionModeKey,
+            self.legacyHotkeyShortcutKey,
+        ]) {
+            UserDefaults.standard.removeObject(forKey: self.onboardingCompletedKey)
+            UserDefaults.standard.set(
+                SettingsStore.MicrophoneSelectionMode.manual.rawValue,
+                forKey: self.microphoneSelectionModeKey
+            )
+            UserDefaults.standard.removeObject(forKey: self.outputSelectionModeKey)
+
+            // hasLegacyUsageSignals() becomes true via a pre-existing hotkey shortcut, marking
+            // this as an upgrading install rather than a genuinely new one.
+            let legacyShortcut = HotkeyShortcut(keyCode: 12, modifierFlags: [.option])
+            let data = try JSONEncoder().encode(legacyShortcut)
+            UserDefaults.standard.set(data, forKey: self.legacyHotkeyShortcutKey)
+
+            SettingsStore.shared.bootstrapOnboardingState(isTrueFirstOpen: false)
+
+            XCTAssertEqual(SettingsStore.shared.microphoneSelectionMode, .manual)
+            XCTAssertEqual(SettingsStore.shared.outputSelectionMode, .manual)
+        }
+    }
+
     private static func device(
         uid: String,
         name: String,
@@ -825,6 +1095,21 @@ final class HotkeyShortcutTests: XCTestCase {
             name: name,
             hasInput: true,
             hasOutput: false,
+            transportType: transportType
+        )
+    }
+
+    private static func outputDevice(
+        uid: String,
+        name: String,
+        transportType: UInt32 = kAudioDeviceTransportTypeUnknown
+    ) -> AudioDevice.Device {
+        AudioDevice.Device(
+            id: AudioObjectID(abs(uid.hashValue % 100_000) + 1),
+            uid: uid,
+            name: name,
+            hasInput: false,
+            hasOutput: true,
             transportType: transportType
         )
     }
@@ -856,10 +1141,19 @@ final class HotkeyShortcutTests: XCTestCase {
 private final class FakeAudioDeviceManager: AudioDeviceManaging {
     let inputs: [AudioDevice.Device]
     var defaultInputUID: String?
+    let outputs: [AudioDevice.Device]
+    var defaultOutputUID: String?
 
-    init(inputs: [AudioDevice.Device], defaultInputUID: String?) {
+    init(
+        inputs: [AudioDevice.Device],
+        defaultInputUID: String?,
+        outputs: [AudioDevice.Device] = [],
+        defaultOutputUID: String? = nil
+    ) {
         self.inputs = inputs
         self.defaultInputUID = defaultInputUID
+        self.outputs = outputs
+        self.defaultOutputUID = defaultOutputUID
     }
 
     func listInputDevices() -> [AudioDevice.Device] {
@@ -869,5 +1163,14 @@ private final class FakeAudioDeviceManager: AudioDeviceManaging {
     func defaultInputDevice() -> AudioDevice.Device? {
         guard let defaultInputUID else { return nil }
         return self.inputs.first { $0.uid == defaultInputUID }
+    }
+
+    func listOutputDevices() -> [AudioDevice.Device] {
+        self.outputs
+    }
+
+    func defaultOutputDevice() -> AudioDevice.Device? {
+        guard let defaultOutputUID else { return nil }
+        return self.outputs.first { $0.uid == defaultOutputUID }
     }
 }

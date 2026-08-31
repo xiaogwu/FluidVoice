@@ -78,6 +78,16 @@ final class AppServices: ObservableObject {
         return coordinator
     }
 
+    private var _outputDevicePreferenceCoordinator: OutputDevicePreferenceCoordinator?
+    var outputDevicePreferenceCoordinator: OutputDevicePreferenceCoordinator {
+        if let existing = self._outputDevicePreferenceCoordinator {
+            return existing
+        }
+        let coordinator = OutputDevicePreferenceCoordinator()
+        self._outputDevicePreferenceCoordinator = coordinator
+        return coordinator
+    }
+
     private var cancellables = Set<AnyCancellable>()
 
     private init() {
