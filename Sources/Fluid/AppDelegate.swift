@@ -33,6 +33,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         // Initialize app settings (dock visibility, etc.)
         SettingsStore.shared.initializeAppSettings()
+        // Prime accessibility on whichever app is in front so Smart Capitalization can read the
+        // focused field on the very first dictation, including in Electron apps.
+        TypingService.startPreparingFocusedFieldAccess()
         let shouldOfferMLXUpgrade = PrivateAIMLXUpgradeCoordinator.prepareOfferIfNeeded()
         LocalAPIServer.shared.start()
 

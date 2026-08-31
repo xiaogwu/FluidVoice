@@ -187,6 +187,47 @@ final class TypingService {
         TypingService().captureTextAroundCursorInFocusedField()
     }
 
+    private static var activationObserver: NSObjectProtocol?
+
+    /// Watches app activation and gives Chromium-based apps a head start on building their
+    /// accessibility tree, so the first dictation into a freshly launched Electron app can already
+    /// read the focused field instead of missing context until the second one.
+    @MainActor
+    static func startPreparingFocusedFieldAccess() {
+        guard self.activationObserver == nil else { return }
+
+        self.activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard let pid = app?.processIdentifier else { return }
+            Self.prepareFocusedFieldAccess(forPID: pid)
+        }
+
+        if let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+            self.prepareFocusedFieldAccess(forPID: frontmost)
+        }
+    }
+
+    @MainActor
+    private static func prepareFocusedFieldAccess(forPID pid: pid_t) {
+        guard pid > 0, pid != ProcessInfo.processInfo.processIdentifier else { return }
+        guard AXIsProcessTrusted() else { return }
+        // Never force an app to build its accessibility tree for a feature that is switched off.
+        guard SettingsStore.shared.needsDictationFormattingContext else { return }
+
+        // AX calls can block, so keep them off the main thread.
+        DispatchQueue.global(qos: .utility).async {
+            let service = TypingService()
+            let appElement = AXUIElementCreateApplication(pid)
+            // Apps that already answer need nothing from us.
+            guard service.copyFocusedElement(from: appElement, pid: pid) == nil else { return }
+            _ = service.enableManualAccessibility(on: appElement, pid: pid)
+        }
+    }
+
     @discardableResult
     static func restoreCapturedFocus(in pid: pid_t) -> Bool {
         guard AXIsProcessTrusted() else { return false }
